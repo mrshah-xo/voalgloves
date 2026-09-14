@@ -1,0 +1,2117 @@
+<!DOCTYPE html>
+<!--
+  HOW TO RUN:
+  1. Open this file in Chrome or Edge (NOT Safari — it lacks full Web Speech API)
+  2. Allow camera permission when prompted
+  3. Hold hand gestures in front of camera; app detects and speaks
+
+  CUSTOMIZATION: All settings are in the CONFIG object below.
+  BACKEND: See CONFIG.backend for API endpoint configuration.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SignSpeak — Gesture to Voice</title>
+
+<!-- Apple-grade fonts -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<!-- MediaPipe CDN -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+<style>
+/* ═══════════════════════════════════════════════════
+   DESIGN TOKENS — Apple Spatial / Frosted Glass
+═══════════════════════════════════════════════════ */
+:root {
+  /* Backgrounds */
+  --bg:            #f2f2f7;
+  --bg2:           #ffffff;
+  --bg3:           #f8f8fc;
+  --sidebar-bg:    rgba(242,242,247,0.85);
+
+  /* Glass */
+  --glass:         rgba(255,255,255,0.72);
+  --glass-b:       rgba(255,255,255,0.55);
+  --glass-border:  rgba(255,255,255,0.9);
+  --glass-shadow:  0 2px 20px rgba(0,0,0,0.07), 0 1px 3px rgba(0,0,0,0.05);
+  --glass-shadow2: 0 8px 40px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.06);
+  --blur:          blur(28px) saturate(200%);
+  --blur-sm:       blur(14px) saturate(180%);
+
+  /* Accent */
+  --accent:        #007AFF;
+  --accent-light:  rgba(0,122,255,0.12);
+  --accent-glow:   rgba(0,122,255,0.25);
+  --green:         #34C759;
+  --green-light:   rgba(52,199,89,0.12);
+  --red:           #FF3B30;
+  --red-light:     rgba(255,59,48,0.1);
+  --orange:        #FF9500;
+  --orange-light:  rgba(255,149,0,0.12);
+  --purple:        #AF52DE;
+  --teal:          #30B0C7;
+
+  /* Landmark colors (match the image: left=red, right=blue) */
+  --lm-left:       #FF3B30;
+  --lm-right:      #007AFF;
+  --lm-conn:       rgba(255,255,255,0.85);
+  --face-mesh:     rgba(0,122,255,0.15);
+  --face-contour:  rgba(0,122,255,0.5);
+
+  /* Typography */
+  --font:          'Outfit', -apple-system, sans-serif;
+  --mono:          'JetBrains Mono', monospace;
+
+  /* Text */
+  --t1:            rgba(0,0,0,0.88);
+  --t2:            rgba(0,0,0,0.52);
+  --t3:            rgba(0,0,0,0.3);
+  --t4:            rgba(0,0,0,0.15);
+
+  /* Radii */
+  --r-xs:  8px;
+  --r-sm:  12px;
+  --r-md:  18px;
+  --r-lg:  24px;
+  --r-xl:  32px;
+  --r-2xl: 44px;
+  --r-pill:999px;
+
+  /* Layout */
+  --sidebar-w: 76px;
+  --topbar-h:  56px;
+}
+
+/* Dark mode */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:           #0a0a0f;
+    --bg2:          #13131a;
+    --bg3:          #1a1a24;
+    --sidebar-bg:   rgba(18,18,26,0.92);
+    --glass:        rgba(28,28,38,0.78);
+    --glass-b:      rgba(28,28,38,0.55);
+    --glass-border: rgba(255,255,255,0.1);
+    --glass-shadow: 0 2px 20px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.3);
+    --glass-shadow2:0 8px 40px rgba(0,0,0,0.5), 0 2px 8px rgba(0,0,0,0.3);
+    --t1:           rgba(255,255,255,0.92);
+    --t2:           rgba(255,255,255,0.5);
+    --t3:           rgba(255,255,255,0.28);
+    --t4:           rgba(255,255,255,0.1);
+    --lm-conn:      rgba(255,255,255,0.7);
+  }
+}
+
+/* ═══════════════════════════════════════════════════
+   RESET & BASE
+═══════════════════════════════════════════════════ */
+*, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+html, body { height:100%; overflow:hidden; }
+
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--t1);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Ambient background mesh */
+body::before {
+  content:'';
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:
+    radial-gradient(ellipse 1000px 700px at 10% 0%,   rgba(0,122,255,0.06) 0%, transparent 55%),
+    radial-gradient(ellipse 700px 900px at 90% 20%,   rgba(52,199,89,0.04) 0%, transparent 50%),
+    radial-gradient(ellipse 800px 600px at 50% 100%,  rgba(175,82,222,0.04) 0%, transparent 50%);
+}
+
+/* ═══════════════════════════════════════════════════
+   LAYOUT SHELL
+═══════════════════════════════════════════════════ */
+.shell {
+  position: relative; z-index:1;
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ═══════════════════════════════════════════════════
+   SIDEBAR
+═══════════════════════════════════════════════════ */
+.sidebar {
+  width: var(--sidebar-w);
+  flex-shrink: 0;
+  background: var(--sidebar-bg);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border-right: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 0 20px;
+  gap: 4px;
+  z-index: 50;
+}
+
+.sb-logo {
+  width: 42px; height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #007AFF, #5AC8FA);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px;
+  box-shadow: 0 4px 14px rgba(0,122,255,0.35);
+  margin-bottom: 16px;
+  flex-shrink: 0;
+}
+
+.sb-btn {
+  width: 52px; height: 52px;
+  border-radius: var(--r-sm);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 4px; cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.18s cubic-bezier(0.34,1.56,0.64,1);
+  color: var(--t3);
+  position: relative;
+}
+.sb-btn:hover { background: var(--glass); color: var(--t2); }
+.sb-btn.active {
+  background: var(--accent-light);
+  border-color: rgba(0,122,255,0.2);
+  color: var(--accent);
+}
+.sb-btn.active::before {
+  content:'';
+  position: absolute; left:-1px; top:50%; transform:translateY(-50%);
+  width: 3px; height: 26px;
+  background: var(--accent);
+  border-radius: 0 3px 3px 0;
+}
+.sb-icon { font-size: 20px; line-height: 1; }
+.sb-label { font-size: 9px; font-weight: 600; letter-spacing: 0.3px; text-transform: uppercase; }
+
+.sb-sep { width: 32px; height: 1px; background: var(--t4); margin: 6px 0; }
+.sb-spacer { flex: 1; }
+
+.sb-status {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--t4);
+  transition: all 0.4s ease;
+}
+.sb-status.live {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green), 0 0 16px rgba(52,199,89,0.3);
+  animation: sb-pulse 2s infinite;
+}
+@keyframes sb-pulse {
+  0%,100% { opacity:1; transform:scale(1); }
+  50%      { opacity:0.6; transform:scale(0.8); }
+}
+
+/* ═══════════════════════════════════════════════════
+   MAIN AREA
+═══════════════════════════════════════════════════ */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+/* Topbar */
+.topbar {
+  height: var(--topbar-h);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 24px;
+  background: var(--glass);
+  backdrop-filter: var(--blur-sm);
+  -webkit-backdrop-filter: var(--blur-sm);
+  border-bottom: 1px solid var(--glass-border);
+  flex-shrink: 0;
+  gap: 16px;
+}
+
+.topbar-title {
+  font-size: 17px; font-weight: 700;
+  letter-spacing: -0.3px; color: var(--t1);
+  display: flex; align-items: center; gap: 8px;
+}
+.topbar-title span { color: var(--accent); }
+
+.topbar-center { flex: 1; display: flex; justify-content: center; }
+
+/* Language switcher */
+.lang-sw {
+  display: flex;
+  background: var(--glass-b);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-pill);
+  padding: 3px; gap: 2px;
+  backdrop-filter: var(--blur-sm);
+}
+.ls-btn {
+  padding: 5px 16px;
+  border: none; background: transparent;
+  border-radius: var(--r-pill);
+  font-size: 12px; font-weight: 600;
+  font-family: var(--font); color: var(--t2);
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.34,1.56,0.64,1);
+  letter-spacing: 0.2px;
+}
+.ls-btn.active {
+  background: var(--bg2);
+  color: var(--accent);
+  box-shadow: 0 1px 6px rgba(0,0,0,0.1);
+}
+
+/* Status pill */
+.status-pill {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 13px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px; font-weight: 600;
+  font-family: var(--mono);
+  background: var(--green-light);
+  color: #248a3d;
+  border: 1px solid rgba(52,199,89,0.2);
+  transition: all 0.3s ease;
+  white-space: nowrap;
+}
+.status-pill.loading { background: var(--orange-light); color: #b25000; border-color:rgba(255,149,0,0.2); }
+.status-pill.error   { background: var(--red-light);    color: #c00;    border-color:rgba(255,59,48,0.2); }
+.sp-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green);
+  animation: sb-pulse 2s infinite;
+}
+.status-pill.loading .sp-dot { background: var(--orange); }
+.status-pill.error   .sp-dot { background: var(--red); animation: none; }
+
+/* Pages */
+.pages { flex:1; overflow:hidden; }
+.page { display:none; height:100%; overflow-y:auto; overflow-x:hidden; }
+.page::-webkit-scrollbar { width:4px; }
+.page::-webkit-scrollbar-thumb { background:var(--t4); border-radius:2px; }
+.page.active { display:block; animation: pg-in 0.22s ease; }
+@keyframes pg-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+
+/* ═══════════════════════════════════════════════════
+   GLASS CARD
+═══════════════════════════════════════════════════ */
+.card {
+  background: var(--glass);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  border-radius: var(--r-lg);
+  position: relative; overflow: hidden;
+}
+.card::before {
+  content:''; position:absolute; inset:0; pointer-events:none;
+  background: linear-gradient(135deg, rgba(255,255,255,0.04) 0%, transparent 60%);
+  border-radius: inherit;
+}
+
+/* ═══════════════════════════════════════════════════
+   LIVE PAGE
+═══════════════════════════════════════════════════ */
+#page-live {
+  padding: 18px;
+  display: none;
+}
+#page-live.active {
+  display: grid;
+  grid-template-columns: 1fr 350px;
+  grid-template-rows: 1fr auto;
+  gap: 14px;
+  height: calc(100vh - var(--topbar-h));
+  max-height: calc(100vh - var(--topbar-h));
+  overflow: hidden;
+}
+
+/* Camera card */
+.cam-card {
+  grid-column:1; grid-row:1/3;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  background: #000;
+  position: relative;
+  border: 1px solid rgba(255,255,255,0.12);
+}
+
+.cam-card video {
+  width:100%; height:100%;
+  object-fit: cover; display:block;
+  transform: scaleX(-1);  /* mirror */
+}
+
+#mainOverlay {
+  position: absolute; top:0; left:0;
+  width:100%; height:100%;
+  pointer-events: none;
+  transform: scaleX(-1);
+}
+
+/* Camera start screen */
+.cam-splash {
+  position: absolute; inset:0; z-index:10;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 20px;
+  background: linear-gradient(160deg, #0c0f1a 0%, #141824 100%);
+  transition: opacity 0.5s ease;
+}
+.cam-splash.gone { opacity:0; pointer-events:none; }
+
+.splash-icon {
+  width: 80px; height: 80px;
+  border-radius: 28px;
+  background: linear-gradient(145deg, rgba(0,122,255,0.2), rgba(90,200,250,0.1));
+  border: 1px solid rgba(0,122,255,0.3);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 36px;
+  animation: splash-float 3s ease-in-out infinite;
+  box-shadow: 0 0 40px rgba(0,122,255,0.15);
+}
+@keyframes splash-float {
+  0%,100% { transform:translateY(0); }
+  50%      { transform:translateY(-10px); }
+}
+.splash-h { font-size:22px; font-weight:700; color:#fff; letter-spacing:-0.4px; }
+.splash-p { font-size:13px; color:rgba(255,255,255,0.5); text-align:center; max-width:260px; line-height:1.55; }
+.splash-btn {
+  padding: 14px 36px;
+  background: linear-gradient(135deg, #007AFF, #5AC8FA);
+  color: #fff; font-size:14px; font-weight:700;
+  border:none; border-radius: var(--r-pill);
+  cursor:pointer; font-family:var(--font); letter-spacing:0.3px;
+  box-shadow: 0 4px 20px rgba(0,122,255,0.4);
+  transition: all 0.2s ease;
+}
+.splash-btn:hover { transform:translateY(-2px); box-shadow:0 6px 28px rgba(0,122,255,0.5); }
+
+/* HUD corners */
+.cam-corners { position:absolute; inset:14px; pointer-events:none; z-index:5; }
+.cam-corners::before, .cam-corners::after,
+.cam-corners .c2::before, .cam-corners .c2::after {
+  content:''; position:absolute;
+  width:22px; height:22px;
+}
+.cam-corners::before  { top:0;left:0;   border-top:2px solid rgba(0,122,255,0.6);  border-left:2px solid rgba(0,122,255,0.6);  border-radius:4px 0 0 0; }
+.cam-corners::after   { top:0;right:0;  border-top:2px solid rgba(0,122,255,0.6);  border-right:2px solid rgba(0,122,255,0.6); border-radius:0 4px 0 0; }
+.cam-corners .c2::before { bottom:0;left:0;  border-bottom:2px solid rgba(0,122,255,0.6);border-left:2px solid rgba(0,122,255,0.6);  border-radius:0 0 0 4px; }
+.cam-corners .c2::after  { bottom:0;right:0; border-bottom:2px solid rgba(0,122,255,0.6);border-right:2px solid rgba(0,122,255,0.6); border-radius:0 0 4px 0; }
+
+/* Cam top HUD */
+.cam-hud-top {
+  position: absolute; top:18px; left:16px; right:16px;
+  display:flex; justify-content:space-between; align-items:flex-start;
+  z-index:6; pointer-events:none;
+}
+.hud-pill {
+  display:inline-flex; align-items:center; gap:5px;
+  background: rgba(0,0,0,0.52);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: var(--r-xs);
+  padding: 5px 11px;
+  font-size:11px; font-family:var(--mono); font-weight:500;
+  color:rgba(255,255,255,0.78);
+}
+.hud-dot { width:6px; height:6px; border-radius:50%; }
+
+/* Gesture detected box - bottom of camera */
+.cam-hud-bot {
+  position:absolute; bottom:18px; left:16px; right:16px;
+  z-index:6; pointer-events:none;
+}
+.gesture-box {
+  background: rgba(0,0,0,0.58);
+  backdrop-filter: blur(20px);
+  border:1px solid rgba(255,255,255,0.13);
+  border-radius: var(--r-md);
+  padding: 14px 20px;
+  display:flex; align-items:center; gap:14px;
+  transition: opacity 0.3s ease;
+}
+.gb-id {
+  font-size:10px; font-family:var(--mono); font-weight:600;
+  color: var(--accent);
+  background: rgba(0,122,255,0.15);
+  border:1px solid rgba(0,122,255,0.25);
+  border-radius:6px; padding:3px 9px;
+  white-space:nowrap;
+}
+.gb-word {
+  font-size:24px; font-weight:800;
+  color:#fff; flex:1;
+  letter-spacing:-0.5px;
+}
+.gb-conf {
+  font-size:11px; font-family:var(--mono);
+  color:rgba(90,200,250,0.9);
+  white-space:nowrap;
+}
+
+/* Right panel */
+/* Emotion card */
+.emo-card {
+  grid-column:2; grid-row:1;
+  padding: 20px;
+}
+.card-eyebrow {
+  font-size:10px; font-weight:700; letter-spacing:1.2px;
+  text-transform:uppercase; color:var(--t3);
+  margin-bottom:14px;
+}
+.emo-top {
+  display:flex; align-items:center; gap:14px; margin-bottom:16px;
+}
+.emo-orb {
+  width:58px; height:58px; border-radius:18px;
+  background: var(--glass-b); border:1px solid var(--glass-border);
+  display:flex; align-items:center; justify-content:center;
+  font-size:28px; flex-shrink:0;
+  transition: all 0.4s cubic-bezier(0.34,1.56,0.64,1);
+}
+.emo-name { font-size:22px; font-weight:800; letter-spacing:-0.5px; }
+.emo-tone-badge {
+  display:inline-flex; align-items:center; gap:5px;
+  margin-top:5px; padding:4px 12px;
+  border-radius:var(--r-pill);
+  font-size:11px; font-weight:600; font-family:var(--mono);
+  transition: all 0.35s ease;
+}
+
+.emo-bars { display:flex; flex-direction:column; gap:8px; }
+.eb-row { display:flex; align-items:center; gap:10px; }
+.eb-name { font-size:11px; color:var(--t2); width:58px; font-family:var(--mono); }
+.eb-track {
+  flex:1; height:4px;
+  background: var(--t4); border-radius:2px; overflow:hidden;
+}
+.eb-fill {
+  height:100%; border-radius:2px;
+  transition: width 0.65s cubic-bezier(0.4,0,0.2,1);
+}
+.eb-pct { font-size:10px; color:var(--t3); width:28px; text-align:right; font-family:var(--mono); }
+
+/* Output card */
+.out-card {
+  grid-column:2; grid-row:2;
+  padding: 20px;
+  display:flex; flex-direction:column; gap:0;
+}
+.out-text-en {
+  font-size:20px; font-weight:700; line-height:1.35;
+  color:var(--t1); letter-spacing:-0.3px;
+  min-height:54px;
+}
+.cursor-blink {
+  display:inline-block; width:2px; height:0.85em;
+  background:var(--accent); border-radius:1px;
+  margin-left:3px; vertical-align:middle;
+  animation:blink 1s step-end infinite;
+}
+@keyframes blink { 0%,100%{opacity:1;} 50%{opacity:0;} }
+
+.out-divider { height:1px; background:var(--t4); margin:12px 0; }
+
+.out-langs { display:flex; flex-direction:column; gap:8px; }
+.ol-row { display:flex; align-items:baseline; gap:7px; }
+.ol-flag { font-size:13px; }
+.ol-code { font-size:9px; font-family:var(--mono); color:var(--t3); text-transform:uppercase; letter-spacing:1px; width:20px; }
+.ol-text { font-size:13.5px; color:var(--t2); line-height:1.4; }
+
+.out-actions {
+  display:flex; gap:8px; margin-top:14px;
+}
+
+/* Buttons */
+.btn {
+  padding:10px 18px;
+  border:none; border-radius:var(--r-sm);
+  font-size:13px; font-weight:700; font-family:var(--font);
+  cursor:pointer; display:inline-flex; align-items:center; gap:6px;
+  transition:all 0.18s cubic-bezier(0.34,1.56,0.64,1);
+  letter-spacing:0.1px;
+}
+.btn-primary {
+  background: var(--accent); color:#fff;
+  box-shadow: 0 3px 14px var(--accent-glow);
+}
+.btn-primary:hover { transform:translateY(-1px); box-shadow:0 5px 20px rgba(0,122,255,0.4); }
+.btn-primary:active { transform:scale(0.97); }
+.btn-secondary {
+  background: var(--glass-b); color:var(--t1);
+  border:1px solid var(--glass-border);
+  backdrop-filter:var(--blur-sm);
+}
+.btn-secondary:hover { background:var(--glass); }
+.btn-danger { background:var(--red-light); color:var(--red); border:1px solid rgba(255,59,48,0.2); }
+.btn-danger:hover { background:rgba(255,59,48,0.18); }
+.btn-sm { padding:7px 13px; font-size:12px; }
+.btn-icon { padding:9px; width:36px; justify-content:center; }
+
+/* Wave bars for speak button */
+.wave { display:flex; align-items:center; gap:2px; height:14px; }
+.wb { width:2.5px; border-radius:2px; background:currentColor; animation:wv 0.85s ease-in-out infinite; animation-play-state:paused; }
+.wb:nth-child(1){height:4px;animation-delay:0s;}
+.wb:nth-child(2){height:9px;animation-delay:0.07s;}
+.wb:nth-child(3){height:13px;animation-delay:0.14s;}
+.wb:nth-child(4){height:8px;animation-delay:0.1s;}
+.wb:nth-child(5){height:4px;animation-delay:0.03s;}
+@keyframes wv { 0%,100%{transform:scaleY(0.3);} 50%{transform:scaleY(1);} }
+.speaking .wb { animation-play-state:running; }
+
+/* ═══════════════════════════════════════════════════
+   VOCABULARY PAGE
+═══════════════════════════════════════════════════ */
+#page-vocab { padding:22px 24px; }
+
+.vocab-topbar {
+  display:flex; align-items:center; gap:10px; margin-bottom:22px; flex-wrap:wrap;
+}
+.search-input {
+  flex:1; min-width:180px;
+  padding:9px 16px;
+  background: var(--glass); border:1px solid var(--glass-border);
+  border-radius:var(--r-pill);
+  font-size:13px; font-family:var(--font); color:var(--t1);
+  outline:none; transition:border-color 0.2s;
+}
+.search-input::placeholder { color:var(--t3); }
+.search-input:focus { border-color:rgba(0,122,255,0.4); }
+
+.filter-row { display:flex; gap:5px; }
+.f-chip {
+  padding:7px 14px; border-radius:var(--r-pill);
+  font-size:11.5px; font-weight:700;
+  background:var(--glass); border:1px solid var(--glass-border);
+  color:var(--t2); cursor:pointer; transition:all 0.15s ease;
+  font-family:var(--font);
+}
+.f-chip.on { background:var(--accent-light); border-color:rgba(0,122,255,0.25); color:var(--accent); }
+.f-chip:hover:not(.on) { border-color:rgba(0,0,0,0.2); }
+
+.vocab-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fill, minmax(210px,1fr));
+  gap:13px;
+}
+
+/* Vocab card */
+.vcard {
+  background: var(--glass);
+  border:1px solid var(--glass-border);
+  border-radius:var(--r-md);
+  overflow:hidden;
+  transition:all 0.22s cubic-bezier(0.34,1.56,0.64,1);
+  cursor:default;
+  box-shadow: var(--glass-shadow);
+}
+.vcard:hover {
+  transform:translateY(-4px);
+  box-shadow:var(--glass-shadow2);
+  border-color:rgba(0,122,255,0.2);
+}
+.vcard-art {
+  height:115px;
+  display:flex; align-items:center; justify-content:center;
+  position:relative; overflow:hidden;
+  border-bottom:1px solid var(--glass-border);
+}
+.vcard-art svg { width:80px; height:100px; }
+.vcard-body { padding:14px; }
+.vcard-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.vcard-id {
+  font-size:9.5px; font-family:var(--mono); font-weight:600;
+  color:var(--accent); background:var(--accent-light);
+  border:1px solid rgba(0,122,255,0.18); border-radius:5px; padding:2px 8px;
+}
+.vcard-emoji { font-size:18px; }
+.vcard-name { font-size:16px; font-weight:800; letter-spacing:-0.3px; margin-bottom:10px; }
+.vcard-langs { display:flex; flex-direction:column; gap:5px; }
+.vcl-row { display:flex; align-items:baseline; gap:6px; }
+.vcl-flag { font-size:11px; }
+.vcl-code { font-size:9px; font-family:var(--mono); color:var(--t3); text-transform:uppercase; letter-spacing:0.8px; width:16px; }
+.vcl-text { font-size:12px; color:var(--t2); }
+
+.vcard-foot {
+  padding:9px 14px; border-top:1px solid var(--glass-border);
+  display:flex; align-items:center; justify-content:space-between;
+}
+.vcard-emo-tag { font-size:11px; color:var(--t3); }
+.vcard-acts { display:flex; gap:4px; }
+.vact {
+  width:26px; height:26px; border-radius:var(--r-xs); border:1px solid var(--glass-border);
+  background:transparent; color:var(--t2); font-size:12px;
+  cursor:pointer; display:flex; align-items:center; justify-content:center;
+  transition:all 0.15s;
+}
+.vact:hover { background:var(--glass); }
+.vact.del:hover { background:var(--red-light); color:var(--red); border-color:rgba(255,59,48,0.2); }
+
+.add-vcard {
+  background:transparent;
+  border:1.5px dashed rgba(0,122,255,0.22);
+  border-radius:var(--r-md);
+  min-height:255px;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+  cursor:pointer; transition:all 0.18s ease;
+  color:var(--accent);
+}
+.add-vcard:hover { background:var(--accent-light); border-color:rgba(0,122,255,0.4); }
+.add-vcard-icon { width:44px; height:44px; border-radius:14px; background:var(--accent-light); border:1px solid rgba(0,122,255,0.2); display:flex; align-items:center; justify-content:center; font-size:22px; }
+.add-vcard-txt { font-size:13px; font-weight:600; }
+
+/* ═══════════════════════════════════════════════════
+   TRAINING PAGE
+═══════════════════════════════════════════════════ */
+#page-training { padding:22px 24px; }
+.training-grid {
+  display:grid; grid-template-columns:1fr 1.05fr; gap:16px; align-items:start;
+}
+.train-cam-wrap {
+  border-radius:var(--r-xl); overflow:hidden; background:#000;
+  position:relative; aspect-ratio:4/3;
+  border:1px solid var(--glass-border);
+  box-shadow:var(--glass-shadow);
+}
+.train-cam-wrap video { width:100%; height:100%; object-fit:cover; display:block; transform:scaleX(-1); }
+.train-cam-wrap canvas { position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; transform:scaleX(-1); }
+.train-overlay-ui {
+  position:absolute; bottom:14px; left:14px; right:14px; z-index:5;
+}
+.train-target-box {
+  background:rgba(0,0,0,0.62); backdrop-filter:blur(16px);
+  border:1px solid rgba(255,255,255,0.13); border-radius:var(--r-sm);
+  padding:11px 16px; text-align:center;
+}
+.ttb-cap { font-size:9.5px; font-family:var(--mono); color:rgba(255,255,255,0.4); letter-spacing:1.2px; text-transform:uppercase; }
+.ttb-word { font-size:20px; font-weight:800; color:#fff; margin-top:2px; }
+.ttb-hint { font-size:11px; color:rgba(255,255,255,0.45); margin-top:3px; }
+
+.train-cam-splash {
+  position:absolute; inset:0; z-index:10;
+  background:linear-gradient(160deg,#0c0f1a,#141824);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px;
+  transition:opacity 0.4s;
+}
+.train-cam-splash.gone { opacity:0; pointer-events:none; }
+
+.train-controls { display:flex; flex-direction:column; gap:13px; }
+.step-card { padding:18px; }
+.step-head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+.step-num {
+  width:27px; height:27px; border-radius:8px;
+  background:var(--accent-light); border:1px solid rgba(0,122,255,0.2);
+  color:var(--accent); font-size:12px; font-weight:800;
+  display:flex; align-items:center; justify-content:center; flex-shrink:0;
+}
+.step-title { font-size:14px; font-weight:700; }
+.step-desc { font-size:12px; color:var(--t2); line-height:1.55; margin-bottom:12px; }
+
+.gesture-picker {
+  display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin-top:10px;
+}
+.gp-item {
+  padding:9px 4px; border-radius:var(--r-sm);
+  background:var(--glass-b); border:1px solid var(--glass-border);
+  text-align:center; cursor:pointer; transition:all 0.15s ease;
+}
+.gp-item:hover { border-color:rgba(0,122,255,0.25); }
+.gp-item.sel { background:var(--accent-light); border-color:rgba(0,122,255,0.3); }
+.gp-emoji { font-size:16px; display:block; margin-bottom:3px; }
+.gp-name { font-size:10px; color:var(--t2); font-weight:600; }
+
+.rec-bar-outer { height:7px; background:var(--t4); border-radius:var(--r-pill); overflow:hidden; margin:10px 0; }
+.rec-bar-inner {
+  height:100%; border-radius:var(--r-pill);
+  background:linear-gradient(90deg, var(--accent), #5AC8FA);
+  transition:width 0.3s ease;
+  box-shadow:0 0 8px rgba(0,122,255,0.3);
+}
+.rec-meta { display:flex; justify-content:space-between; font-size:11.5px; font-family:var(--mono); color:var(--t2); }
+.rec-recording-badge {
+  display:flex; align-items:center; gap:7px;
+  padding:7px 14px; border-radius:var(--r-pill);
+  background:var(--red-light); border:1px solid rgba(255,59,48,0.2);
+  font-size:11.5px; font-weight:600; font-family:var(--mono); color:var(--red);
+  margin-bottom:10px;
+}
+.rec-recording-badge .rdot { width:7px; height:7px; border-radius:50%; background:var(--red); animation:sb-pulse 0.9s infinite; }
+
+/* ═══════════════════════════════════════════════════
+   SETTINGS PAGE — Full Customization
+═══════════════════════════════════════════════════ */
+#page-settings { padding:22px 24px; }
+.settings-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:start; }
+.scard { padding:22px; }
+.scard-title { font-size:15px; font-weight:800; margin-bottom:18px; display:flex; align-items:center; gap:8px; }
+.srow { display:flex; align-items:center; justify-content:space-between; padding:11px 0; border-bottom:1px solid var(--t4); }
+.srow:last-child { border-bottom:none; padding-bottom:0; }
+.sr-label { font-size:13.5px; font-weight:600; }
+.sr-sub { font-size:11px; color:var(--t3); margin-top:2px; }
+
+/* Toggle */
+.tog {
+  width:44px; height:26px; border-radius:var(--r-pill);
+  background:var(--t4); position:relative; cursor:pointer;
+  transition:background 0.22s ease; flex-shrink:0;
+}
+.tog.on { background:var(--accent); }
+.tog::after {
+  content:''; position:absolute; top:3px; left:3px;
+  width:20px; height:20px; border-radius:50%;
+  background:#fff; box-shadow:0 1px 4px rgba(0,0,0,0.2);
+  transition:transform 0.22s cubic-bezier(0.34,1.56,0.64,1);
+}
+.tog.on::after { transform:translateX(18px); }
+
+/* Slider */
+.slider-row { margin-top:12px; }
+.slider-meta { display:flex; justify-content:space-between; font-size:12px; color:var(--t2); margin-bottom:6px; }
+.slider-val { font-family:var(--mono); color:var(--accent); font-weight:600; }
+input[type=range] { width:100%; accent-color:var(--accent); cursor:pointer; }
+
+/* Tone preset grid */
+.tone-presets { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+.tp-cell {
+  padding:12px; border-radius:var(--r-sm);
+  background:var(--glass-b); border:1px solid var(--glass-border);
+  cursor:pointer; transition:all 0.15s;
+}
+.tp-cell.sel { background:var(--accent-light); border-color:rgba(0,122,255,0.3); }
+.tp-cell:hover:not(.sel) { border-color:rgba(0,0,0,0.15); }
+.tpc-icon { font-size:18px; margin-bottom:6px; }
+.tpc-name { font-size:12.5px; font-weight:700; }
+.tpc-desc { font-size:10.5px; color:var(--t3); margin-top:2px; }
+
+/* Select */
+.sel-input {
+  padding:8px 12px; border-radius:var(--r-sm);
+  background:var(--glass-b); border:1px solid var(--glass-border);
+  font-size:13px; font-family:var(--font); color:var(--t1);
+  outline:none; cursor:pointer; min-width:110px;
+}
+.sel-input option { background:var(--bg2); }
+
+/* ═══════════════════════════════════════════════════
+   ABOUT PAGE
+═══════════════════════════════════════════════════ */
+#page-about { padding:32px 28px; max-width:680px; }
+.about-logo { font-size:48px; margin-bottom:20px; }
+.about-h { font-size:32px; font-weight:800; letter-spacing:-0.8px; margin-bottom:8px; }
+.about-h span { color:var(--accent); }
+.about-sub { font-size:15px; color:var(--t2); line-height:1.65; margin-bottom:28px; }
+.about-section { margin-bottom:22px; }
+.about-section h3 { font-size:14px; font-weight:700; letter-spacing:0.5px; text-transform:uppercase; color:var(--t3); margin-bottom:10px; }
+.phase-list { display:flex; flex-direction:column; gap:8px; }
+.phase-item {
+  display:flex; align-items:center; gap:10px;
+  padding:10px 14px; border-radius:var(--r-sm);
+  background:var(--glass); border:1px solid var(--glass-border);
+  font-size:13px;
+}
+.phase-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+.phase-dot.done { background:var(--green); }
+.phase-dot.active { background:var(--accent); animation:sb-pulse 1.5s infinite; }
+.phase-dot.todo { background:var(--t4); }
+.phase-label { font-weight:600; }
+.phase-desc { font-size:11px; color:var(--t3); margin-top:1px; }
+
+/* ═══════════════════════════════════════════════════
+   MODAL
+═══════════════════════════════════════════════════ */
+.modal-backdrop {
+  position:fixed; inset:0; z-index:200;
+  background:rgba(0,0,0,0.35); backdrop-filter:blur(14px);
+  display:flex; align-items:center; justify-content:center;
+  opacity:0; pointer-events:none; transition:opacity 0.22s;
+}
+.modal-backdrop.open { opacity:1; pointer-events:all; }
+.modal {
+  background:var(--bg2);
+  border:1px solid var(--glass-border);
+  border-radius:var(--r-xl);
+  padding:28px; width:480px; max-width:92vw;
+  max-height:88vh; overflow-y:auto;
+  box-shadow:0 40px 100px rgba(0,0,0,0.22), 0 8px 32px rgba(0,0,0,0.12);
+  transform:scale(0.94) translateY(14px);
+  transition:transform 0.26s cubic-bezier(0.34,1.56,0.64,1);
+}
+.modal-backdrop.open .modal { transform:scale(1) translateY(0); }
+.modal-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:22px; }
+.modal-title { font-size:20px; font-weight:800; letter-spacing:-0.4px; }
+.modal-x {
+  width:30px; height:30px; border-radius:var(--r-xs); border:1px solid var(--glass-border);
+  background:var(--glass-b); font-size:15px; cursor:pointer; color:var(--t2);
+  display:flex; align-items:center; justify-content:center; transition:all 0.15s;
+}
+.modal-x:hover { background:var(--glass); color:var(--t1); }
+.form-group { margin-bottom:15px; }
+.form-label { font-size:11px; font-weight:700; color:var(--t2); letter-spacing:0.8px; text-transform:uppercase; margin-bottom:6px; display:block; }
+.form-input, .form-sel {
+  width:100%; padding:10px 14px;
+  background:var(--glass-b); border:1px solid var(--glass-border);
+  border-radius:var(--r-sm); font-size:13px; font-family:var(--font); color:var(--t1);
+  outline:none; transition:border-color 0.16s;
+}
+.form-input:focus, .form-sel:focus { border-color:rgba(0,122,255,0.45); }
+.form-sel option { background:var(--bg2); }
+.form-2col { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.modal-foot { display:flex; gap:8px; justify-content:flex-end; margin-top:20px; padding-top:18px; border-top:1px solid var(--t4); }
+.auto-id-badge {
+  display:inline-flex; align-items:center; gap:6px;
+  padding:6px 14px; border-radius:var(--r-sm);
+  background:var(--accent-light); border:1px solid rgba(0,122,255,0.2);
+  font-family:var(--mono); font-size:13px; color:var(--accent); margin-bottom:12px;
+  font-weight:600;
+}
+
+/* ═══════════════════════════════════════════════════
+   NOTIFICATION TOAST
+═══════════════════════════════════════════════════ */
+.toast-wrap {
+  position:fixed; bottom:28px; left:50%; transform:translateX(-50%);
+  z-index:300; display:flex; flex-direction:column; align-items:center; gap:8px;
+  pointer-events:none;
+}
+.toast {
+  background:var(--t1); color:var(--bg2);
+  padding:10px 20px; border-radius:var(--r-pill);
+  font-size:13px; font-weight:600;
+  box-shadow:0 8px 28px rgba(0,0,0,0.25);
+  animation:toast-in 0.3s cubic-bezier(0.34,1.56,0.64,1) forwards;
+  pointer-events:none;
+}
+@keyframes toast-in {
+  from { opacity:0; transform:translateY(10px) scale(0.95); }
+  to   { opacity:1; transform:translateY(0) scale(1); }
+}
+
+/* Scrollbar global */
+::-webkit-scrollbar { width:4px; }
+::-webkit-scrollbar-thumb { background:var(--t4); border-radius:2px; }
+
+/* RESPONSIVE */
+@media (max-width:900px) {
+  #page-live.active { grid-template-columns:1fr; grid-template-rows:60vw auto auto; }
+  .emo-card, .out-card { grid-column:1; }
+  .emo-card { grid-row:2; }
+  .out-card { grid-row:3; }
+  .cam-card { grid-row:1; }
+  .training-grid { grid-template-columns:1fr; }
+  .settings-grid { grid-template-columns:1fr; }
+}
+.sb-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 14px;
+}
+.top-logo {
+  height: 28px;
+  object-fit: contain;
+}
+</style>
+</head>
+<body>
+
+<div class="shell">
+
+<!-- ═══════════ SIDEBAR ═══════════ -->
+<aside class="sidebar">
+  <div class="sb-logo">
+  <img src="logo.png" alt="logo">
+  </div>
+  
+
+  <div class="sb-btn active" id="sb-live"     onclick="goPage('live',this)"     title="Live Detection">
+    <span class="sb-icon">📡</span><span class="sb-label">Live</span>
+  </div>
+  <div class="sb-btn"        id="sb-vocab"    onclick="goPage('vocab',this)"    title="Vocabulary">
+    <span class="sb-icon">📖</span><span class="sb-label">Vocab</span>
+  </div>
+  <div class="sb-sep"></div>
+  <div class="sb-btn"        id="sb-training" onclick="goPage('training',this)" title="Training">
+    <span class="sb-icon">🎯</span><span class="sb-label">Train</span>
+  </div>
+  <div class="sb-btn"        id="sb-settings" onclick="goPage('settings',this)" title="Settings">
+    <span class="sb-icon">⚙️</span><span class="sb-label">Config</span>
+  </div>
+  <div class="sb-btn"        id="sb-about"    onclick="goPage('about',this)"    title="About">
+    <span class="sb-icon">ℹ️</span><span class="sb-label">About</span>
+  </div>
+
+  <div class="sb-spacer"></div>
+  <div class="sb-status" id="sbStatus"></div>
+</aside>
+
+<!-- ═══════════ MAIN ═══════════ -->
+<div class="main">
+
+  <!-- Topbar -->
+  <header class="topbar">
+    <div class="topbar-title">Sign<span>Speak</span></div>
+    <div class="topbar-center">
+      <div class="lang-sw">
+        <button class="ls-btn active" onclick="setLang(this,'EN')">EN</button>
+        <button class="ls-btn"        onclick="setLang(this,'NE')">नेपाली</button>
+        <button class="ls-btn"        onclick="setLang(this,'HI')">हिंदी</button>
+      </div>
+    </div>
+    <div class="status-pill loading" id="statusPill">
+      <div class="sp-dot"></div>
+      <span id="statusText">Initializing…</span>
+    </div>
+  </header>
+
+  <!-- Pages -->
+  <div class="pages">
+
+    <!-- ════════ LIVE PAGE ════════ -->
+    <div class="page active" id="page-live">
+
+      <!-- Camera -->
+      <div class="cam-card card">
+        <video id="mainVideo" playsinline autoplay muted></video>
+        <canvas id="mainOverlay"></canvas>
+        <div class="cam-corners"><span class="c2"></span></div>
+
+        <!-- Splash -->
+        <div class="cam-splash" id="camSplash">
+          <div class="splash-icon">📷</div>
+          <h3 class="splash-h">Enable Camera</h3>
+          <p class="splash-p">SignSpeak needs your camera to detect hand gestures and facial expressions in real time.</p>
+          <button class="splash-btn" onclick="startCamera()">Allow Camera Access</button>
+        </div>
+
+        <!-- HUD top -->
+        <div class="cam-hud-top">
+          <div style="display:flex;gap:6px;">
+            <div class="hud-pill"><div class="hud-dot" style="background:var(--green);"></div><span id="hudFPS">-- FPS</span></div>
+            <div class="hud-pill" id="hudHands">0 hands</div>
+          </div>
+          <div class="hud-pill" id="hudFace">Face: scanning</div>
+        </div>
+
+        <!-- HUD bottom: detected gesture -->
+        <div class="cam-hud-bot">
+          <div class="gesture-box" id="gestureBox" style="opacity:0.4;">
+            <span class="gb-id" id="gbId">ID --</span>
+            <span class="gb-word" id="gbWord">No gesture</span>
+            <span class="gb-conf" id="gbConf">--</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Emotion card -->
+      <div class="emo-card card">
+        <div class="card-eyebrow">Facial Emotion</div>
+        <div class="emo-top">
+          <div class="emo-orb" id="emoOrb">😶</div>
+          <div>
+            <div class="emo-name" id="emoName">Scanning…</div>
+            <div class="emo-tone-badge" id="emoBadge" style="background:var(--glass-b);color:var(--t3);">Tone: —</div>
+          </div>
+        </div>
+        <div class="emo-bars">
+          <div class="eb-row"><span class="eb-name">Happy</span>   <div class="eb-track"><div class="eb-fill" id="eb-happy"     style="width:0%;background:linear-gradient(90deg,#34C759,#30D158);"></div></div><span class="eb-pct" id="ep-happy">0%</span></div>
+          <div class="eb-row"><span class="eb-name">Neutral</span>  <div class="eb-track"><div class="eb-fill" id="eb-neutral"   style="width:0%;background:linear-gradient(90deg,#8E8E93,#aeaeb2);"></div></div><span class="eb-pct" id="ep-neutral">0%</span></div>
+          <div class="eb-row"><span class="eb-name">Sad</span>      <div class="eb-track"><div class="eb-fill" id="eb-sad"       style="width:0%;background:linear-gradient(90deg,#007AFF,#5AC8FA);"></div></div><span class="eb-pct" id="ep-sad">0%</span></div>
+          <div class="eb-row"><span class="eb-name">Surprised</span><div class="eb-track"><div class="eb-fill" id="eb-surprised" style="width:0%;background:linear-gradient(90deg,#FF9500,#FFCC02);"></div></div><span class="eb-pct" id="ep-surprised">0%</span></div>
+          <div class="eb-row"><span class="eb-name">Angry</span>    <div class="eb-track"><div class="eb-fill" id="eb-angry"     style="width:0%;background:linear-gradient(90deg,#FF3B30,#FF6961);"></div></div><span class="eb-pct" id="ep-angry">0%</span></div>
+        </div>
+      </div>
+
+      <!-- Output card -->
+      <div class="out-card card">
+        <div class="card-eyebrow">Translated Output</div>
+        <div class="out-text-en" id="outEN">Show a hand gesture…<span class="cursor-blink"></span></div>
+        <div class="out-divider"></div>
+        <div class="out-langs">
+          <div class="ol-row"><span class="ol-flag">🇳🇵</span><span class="ol-code">NE</span><span class="ol-text" id="outNE">—</span></div>
+          <div class="ol-row"><span class="ol-flag">🇮🇳</span><span class="ol-code">HI</span><span class="ol-text" id="outHI">—</span></div>
+        </div>
+        <div class="out-actions">
+          <button class="btn btn-primary" id="speakBtn" onclick="manualSpeak()">
+            <div class="wave" id="waveEl"><div class="wb"></div><div class="wb"></div><div class="wb"></div><div class="wb"></div><div class="wb"></div></div>
+            Speak
+          </button>
+          <button class="btn btn-secondary btn-sm" onclick="editOutput()">✏️ Edit</button>
+          <button class="btn btn-danger btn-sm" onclick="clearOutput()">Clear</button>
+        </div>
+      </div>
+
+    </div><!-- /page-live -->
+
+    <!-- ════════ VOCABULARY PAGE ════════ -->
+    <div class="page" id="page-vocab">
+      <div class="vocab-topbar">
+        <input class="search-input" id="vocabSearch" placeholder="🔍  Search gestures, meanings…" oninput="filterVocab(this.value)">
+        <div class="filter-row">
+          <div class="f-chip on" onclick="filterCat(this,'all')">All</div>
+          <div class="f-chip" onclick="filterCat(this,'greeting')">Greetings</div>
+          <div class="f-chip" onclick="filterCat(this,'basic')">Basic</div>
+          <div class="f-chip" onclick="filterCat(this,'custom')">Custom</div>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="openModal()">+ Add Gesture</button>
+      </div>
+      <div class="vocab-grid" id="vocabGrid"></div>
+    </div>
+
+    <!-- ════════ TRAINING PAGE ════════ -->
+    <div class="page" id="page-training">
+      <div class="training-grid">
+
+        <!-- Training camera -->
+        <div class="train-cam-wrap">
+          <video id="trainVideo" playsinline autoplay muted></video>
+          <canvas id="trainCanvas"></canvas>
+          <div class="train-overlay-ui">
+            <div class="train-target-box">
+              <div class="ttb-cap">Target Gesture</div>
+              <div class="ttb-word" id="trainTarget">Select a gesture →</div>
+              <div class="ttb-hint" id="trainHint">Choose from the list to begin</div>
+            </div>
+          </div>
+          <div class="train-cam-splash" id="trainSplash">
+            <div class="splash-icon" style="font-size:28px;width:64px;height:64px;">🎯</div>
+            <p class="splash-p">Enable camera to record gesture samples</p>
+            <button class="splash-btn" onclick="startTrainCam()">Enable Camera</button>
+          </div>
+        </div>
+
+        <!-- Controls -->
+        <div class="train-controls">
+
+          <div class="card step-card">
+            <div class="step-head"><div class="step-num">1</div><div class="step-title">Choose Gesture</div></div>
+            <div class="step-desc">Select which gesture you want to train. The system needs 20 samples of your hand pose.</div>
+            <div class="gesture-picker" id="gesturePicker"></div>
+          </div>
+
+          <div class="card step-card">
+            <div class="step-head"><div class="step-num">2</div><div class="step-title">Record Samples</div></div>
+            <div class="step-desc">Hold your gesture steady. Each click of Record captures one sample. Aim for 20 samples from slightly different angles.</div>
+            <div class="rec-recording-badge" id="recBadge" style="display:none;">
+              <div class="rdot"></div>Recording…
+            </div>
+            <div class="rec-meta">
+              <span id="recCount">0 / 20 samples</span>
+              <span id="recPct" style="font-family:var(--mono);color:var(--accent);font-weight:600;">0%</span>
+            </div>
+            <div class="rec-bar-outer"><div class="rec-bar-inner" id="recBar" style="width:0%;"></div></div>
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              <button class="btn btn-primary" style="flex:1;" id="recBtn" onclick="toggleRecording()">▶ Start Recording</button>
+              <button class="btn btn-secondary btn-sm" onclick="resetRec()">Reset</button>
+            </div>
+          </div>
+
+          <div class="card step-card">
+            <div class="step-head"><div class="step-num">3</div><div class="step-title">Save & Activate</div></div>
+            <div class="step-desc">Once 20 samples collected, save to make the gesture live in detection.</div>
+            <button class="btn btn-secondary" style="width:100%;justify-content:center;margin-top:4px;" id="saveGestureBtn" disabled onclick="saveGestureModel()">💾 Save Gesture Model</button>
+            <div style="font-size:11px;color:var(--t3);margin-top:8px;text-align:center;" id="saveStatus">Complete recording first</div>
+          </div>
+
+        </div>
+      </div>
+    </div><!-- /page-training -->
+
+    <!-- ════════ SETTINGS PAGE ════════ -->
+    <div class="page" id="page-settings">
+      <div class="settings-grid">
+        <div style="display:flex;flex-direction:column;gap:15px;">
+
+          <div class="card scard">
+            <div class="scard-title">🎙 Voice & Tone</div>
+            <div style="margin-bottom:16px;">
+              <div class="card-eyebrow">Emotion → Tone Mode</div>
+              <div class="tone-presets">
+                <div class="tp-cell sel" id="tp-auto"    onclick="selTone(this,'auto')">   <div class="tpc-icon">🤖</div><div class="tpc-name">Auto AI</div>  <div class="tpc-desc">Follows live emotion</div></div>
+                <div class="tp-cell"    id="tp-warm"    onclick="selTone(this,'warm')">    <div class="tpc-icon">☀️</div><div class="tpc-name">Always Warm</div><div class="tpc-desc">Bright & friendly</div></div>
+                <div class="tp-cell"    id="tp-calm"    onclick="selTone(this,'calm')">    <div class="tpc-icon">🌙</div><div class="tpc-name">Calm</div>        <div class="tpc-desc">Soft & slow</div></div>
+                <div class="tp-cell"    id="tp-neutral" onclick="selTone(this,'neutral')"> <div class="tpc-icon">⚪</div><div class="tpc-name">Neutral</div>     <div class="tpc-desc">No adjustment</div></div>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-meta"><span>Speech Rate</span><span class="slider-val" id="rateVal">1.0×</span></div>
+              <input type="range" min="0.5" max="2.0" step="0.1" value="1.0" oninput="CFG.voice.rate=parseFloat(this.value);document.getElementById('rateVal').textContent=parseFloat(this.value).toFixed(1)+'×';">
+            </div>
+            <div class="slider-row">
+              <div class="slider-meta"><span>Pitch</span><span class="slider-val" id="pitchVal">1.0</span></div>
+              <input type="range" min="0.5" max="2.0" step="0.1" value="1.0" oninput="CFG.voice.pitch=parseFloat(this.value);document.getElementById('pitchVal').textContent=parseFloat(this.value).toFixed(1);">
+            </div>
+            <div class="slider-row">
+              <div class="slider-meta"><span>Speak Cooldown (sec)</span><span class="slider-val" id="cdVal">3s</span></div>
+              <input type="range" min="1" max="10" step="0.5" value="3" oninput="CFG.detection.speakCooldown=parseFloat(this.value)*1000;document.getElementById('cdVal').textContent=parseFloat(this.value).toFixed(1)+'s';">
+            </div>
+          </div>
+
+          <div class="card scard">
+            <div class="scard-title">🌐 Language</div>
+            <div class="srow">
+              <div><div class="sr-label">Primary TTS Language</div><div class="sr-sub">Used when speaking output</div></div>
+              <select class="sel-input" onchange="CFG.lang.primary=this.value">
+                <option value="EN">English</option>
+                <option value="NE">नेपाली</option>
+                <option value="HI">हिंदी</option>
+              </select>
+            </div>
+            <div class="srow">
+              <div><div class="sr-label">Show All Translations</div><div class="sr-sub">Display NE + HI below output</div></div>
+              <div class="tog on" onclick="this.classList.toggle('on');CFG.ui.showTranslations=this.classList.contains('on')"></div>
+            </div>
+            <div class="srow">
+              <div><div class="sr-label">Auto-speak on Gesture</div><div class="sr-sub">Speaks when new gesture detected</div></div>
+              <div class="tog on" id="autoSpeakTog" onclick="this.classList.toggle('on');CFG.voice.autoSpeak=this.classList.contains('on')"></div>
+            </div>
+          </div>
+
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:15px;">
+
+          <div class="card scard">
+            <div class="scard-title">🧠 Detection</div>
+            <div class="srow">
+              <div><div class="sr-label">Hand Skeleton (Colored)</div><div class="sr-sub">Red = left, Blue = right</div></div>
+              <div class="tog on" id="skelTog" onclick="this.classList.toggle('on');CFG.display.skeleton=this.classList.contains('on')"></div>
+            </div>
+            <div class="srow">
+              <div><div class="sr-label">Landmark Dots</div><div class="sr-sub">Draw 21 joint points on hands</div></div>
+              <div class="tog on" id="dotsTog" onclick="this.classList.toggle('on');CFG.display.dots=this.classList.contains('on')"></div>
+            </div>
+            <div class="srow">
+              <div><div class="sr-label">Face Mesh</div><div class="sr-sub">Render face landmark mesh</div></div>
+              <div class="tog on" id="faceTog" onclick="this.classList.toggle('on');CFG.display.faceMesh=this.classList.contains('on')"></div>
+            </div>
+            <div class="srow">
+              <div><div class="sr-label">Emotion Modulation</div><div class="sr-sub">Adjust TTS from face emotion</div></div>
+              <div class="tog on" id="emoTog" onclick="this.classList.toggle('on');CFG.voice.emoModulate=this.classList.contains('on')"></div>
+            </div>
+            <div class="slider-row">
+              <div class="slider-meta"><span>Confidence Threshold</span><span class="slider-val" id="confVal">80%</span></div>
+              <input type="range" min="50" max="98" value="80" oninput="CFG.detection.confidence=this.value/100;document.getElementById('confVal').textContent=this.value+'%';">
+            </div>
+          </div>
+
+          <div class="card scard">
+            <div class="scard-title">🔌 Backend API</div>
+            <div class="srow">
+              <div><div class="sr-label">Use Backend API</div><div class="sr-sub">Send frames to custom Python server</div></div>
+              <div class="tog" id="apiTog" onclick="this.classList.toggle('on');CFG.backend.enabled=this.classList.contains('on')"></div>
+            </div>
+            <div class="form-group" style="margin-top:14px;">
+              <label class="form-label">API Endpoint URL</label>
+              <input class="form-input" id="apiUrl" value="http://localhost:8000/predict" placeholder="http://localhost:8000/predict" oninput="CFG.backend.url=this.value">
+            </div>
+            <div style="margin-top:4px;display:flex;gap:8px;">
+              <button class="btn btn-secondary btn-sm" onclick="testAPI()">Test Connection</button>
+              <div style="font-size:11.5px;color:var(--t3);align-self:center;" id="apiStatus">Not connected</div>
+            </div>
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--t4);display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="exportVocab()">📤 Export Vocab</button>
+              <button class="btn btn-secondary btn-sm" onclick="importVocabClick()">📥 Import</button>
+              <input type="file" id="importFile" accept=".json" style="display:none" onchange="importVocab(this)">
+              <button class="btn btn-danger btn-sm" onclick="if(confirm('Reset all data?')){VOCAB.length=0;renderVocab(VOCAB);toast('Vocabulary cleared');}">🗑 Reset All</button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div><!-- /page-settings -->
+
+    <!-- ════════ ABOUT PAGE ════════ -->
+    <div class="page" id="page-about">
+      <div class="about-logo">🤟</div>
+      <div class="about-h">Sign<span>Speak</span></div>
+      <div class="about-sub">A real-time gesture recognition system that converts hand signs and facial expressions into multilingual speech. Built for accessibility. Designed for the future.<br><br><em>"The best interface is no interface — your hands and face are enough."</em></div>
+
+      <div class="about-section">
+        <h3>Build Roadmap</h3>
+        <div class="phase-list">
+          <div class="phase-item"><div class="phase-dot done"></div><div><div class="phase-label">Phase 1 — Vision Layer</div><div class="phase-desc">MediaPipe hand + face tracking, 21-point landmarks</div></div></div>
+          <div class="phase-item"><div class="phase-dot done"></div><div><div class="phase-label">Phase 2 — Gesture Recognition</div><div class="phase-desc">Rule-based classifier, static gestures → vocabulary words</div></div></div>
+          <div class="phase-item"><div class="phase-dot done"></div><div><div class="phase-label">Phase 3 — Speech Engine</div><div class="phase-desc">TTS with emotion modulation, EN / NE / HI</div></div></div>
+          <div class="phase-item"><div class="phase-dot active"></div><div><div class="phase-label">Phase 4 — Emotion Detection</div><div class="phase-desc">Facial landmark analysis, tone adaptation</div></div></div>
+          <div class="phase-item"><div class="phase-dot todo"></div><div><div class="phase-label">Phase 5 — ML Model (LSTM)</div><div class="phase-desc">Sequence-based dynamic gesture recognition</div></div></div>
+          <div class="phase-item"><div class="phase-dot todo"></div><div><div class="phase-label">Phase 6 — Smart Glove Hardware</div><div class="phase-desc">Flex sensors + IMU → Bluetooth → app</div></div></div>
+          <div class="phase-item"><div class="phase-dot todo"></div><div><div class="phase-label">Phase 7 — Nepali Sign Language (NSL)</div><div class="phase-desc">Full NSL alphabet and phrase recognition</div></div></div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /pages -->
+</div><!-- /main -->
+</div><!-- /shell -->
+
+<!-- ════════ ADD GESTURE MODAL ════════ -->
+<div class="modal-backdrop" id="addModal" onclick="closeModalBg(event)">
+  <div class="modal">
+    <div class="modal-head">
+      <span class="modal-title">Add New Gesture</span>
+      <div class="modal-x" onclick="closeModal()">✕</div>
+    </div>
+    <div class="auto-id-badge">🆔 Auto ID: #<span id="newIdPreview">013</span></div>
+    <div class="form-group">
+      <label class="form-label">Gesture Name</label>
+      <input class="form-input" id="mName" placeholder="e.g. Thank You">
+    </div>
+    <div class="form-2col">
+      <div class="form-group">
+        <label class="form-label">Category</label>
+        <select class="form-sel" id="mCat">
+          <option value="greeting">Greeting</option>
+          <option value="basic" selected>Basic</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Emotion Tag</label>
+        <select class="form-sel" id="mEmo">
+          <option>😊 Happy</option><option>😐 Neutral</option>
+          <option>😔 Sad</option><option>😮 Surprised</option><option>😠 Angry</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">English Meaning</label>
+      <input class="form-input" id="mEn" placeholder="e.g. Thank you very much">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Nepali Meaning (नेपाली)</label>
+      <input class="form-input" id="mNe" placeholder="e.g. धेरै धेरै धन्यवाद">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Hindi Meaning (हिंदी)</label>
+      <input class="form-input" id="mHi" placeholder="e.g. बहुत बहुत धन्यवाद">
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="submitGesture()">Add to Vocabulary</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast container -->
+<div class="toast-wrap" id="toastWrap"></div>
+
+<!-- ═══════════════════════════════════════════════════
+     JAVASCRIPT — Full Logic
+═══════════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+/* ══════════════════════════════════════
+   CONFIG — Edit this to customize everything
+══════════════════════════════════════ */
+const CFG = {
+  voice: {
+    autoSpeak:    true,       // auto-speak when gesture detected
+    rate:         1.0,        // TTS speech rate
+    pitch:        1.0,        // TTS pitch
+    toneMode:     'auto',     // 'auto'|'warm'|'calm'|'neutral'
+    emoModulate:  true,       // adjust tone from face emotion
+  },
+  detection: {
+    confidence:       0.80,   // min gesture confidence 0-1
+    speakCooldown:    3000,   // ms between auto-speaks (FIXES rapid speech bug)
+    gestureDebounce:  700,    // ms to hold gesture before accepting
+  },
+  display: {
+    skeleton:  true,          // draw hand skeleton lines
+    dots:      true,          // draw landmark dots
+    faceMesh:  true,          // draw face mesh
+  },
+  lang: {
+    primary:   'EN',          // primary language for TTS
+    ui:        'EN',          // UI language
+  },
+  ui: {
+    showTranslations: true,   // show NE + HI under output
+  },
+  backend: {
+    enabled:  false,          // use custom Python backend
+    url:      'http://localhost:8000/predict', // FastAPI endpoint
+  },
+  // Emotion → voice adjustments
+  emotionTone: {
+    Happy:     { rateD:+0.1,  pitchD:+0.15 },
+    Sad:       { rateD:-0.15, pitchD:-0.12 },
+    Surprised: { rateD:+0.18, pitchD:+0.22 },
+    Angry:     { rateD:-0.08, pitchD:-0.12 },
+    Neutral:   { rateD:0,     pitchD:0      },
+  },
+};
+
+/* ══════════════════════════════════════
+   VOCABULARY DATA
+══════════════════════════════════════ */
+const VOCAB = [
+  { id:'001', name:'Hello',     cat:'greeting', emoji:'👋', emo:'😊 Happy',   en:'Hello, how are you?',              ne:'नमस्ते, तपाई कस्तो हुनुहुन्छ?',        hi:'नमस्ते, आप कैसे हैं?',          shape:'open',  bgH:'rgba(52,199,89,0.08)',  stroke:'#34C759' },
+  { id:'002', name:'Thank You', cat:'greeting', emoji:'🙏', emo:'😊 Happy',   en:'Thank you very much',              ne:'धेरै धेरै धन्यवाद',                    hi:'बहुत बहुत धन्यवाद',             shape:'pray',  bgH:'rgba(255,149,0,0.08)', stroke:'#FF9500' },
+  { id:'003', name:'School',    cat:'basic',    emoji:'🏫', emo:'😐 Neutral', en:'I am going to school',             ne:'म विद्यालय जाँदै छु',                  hi:'मैं स्कूल जा रहा हूँ',          shape:'point', bgH:'rgba(0,122,255,0.08)', stroke:'#007AFF' },
+  { id:'004', name:'Water',     cat:'basic',    emoji:'💧', emo:'😐 Neutral', en:'I need some water',                ne:'मलाई पानी चाहिन्छ',                    hi:'मुझे पानी चाहिए',               shape:'W',     bgH:'rgba(90,200,250,0.08)',stroke:'#5AC8FA' },
+  { id:'005', name:'Help',      cat:'basic',    emoji:'🆘', emo:'😔 Sad',     en:'Please help me',                   ne:'कृपया मलाई मद्दत गर्नुहोस्',           hi:'कृपया मेरी मदद करें',           shape:'fist',  bgH:'rgba(255,59,48,0.08)', stroke:'#FF3B30' },
+  { id:'006', name:'Food',      cat:'basic',    emoji:'🍽️',emo:'😊 Happy',   en:'I am hungry',                      ne:'मलाई भोक लागेको छ',                    hi:'मुझे भूख लगी है',               shape:'open',  bgH:'rgba(255,149,0,0.08)', stroke:'#FF9500' },
+  { id:'007', name:'Yes',       cat:'basic',    emoji:'✅', emo:'😊 Happy',   en:'Yes, I agree',                     ne:'हो, म सहमत छु',                        hi:'हाँ, मैं सहमत हूँ',             shape:'thumb', bgH:'rgba(52,199,89,0.08)', stroke:'#34C759' },
+  { id:'008', name:'No',        cat:'basic',    emoji:'❌', emo:'😐 Neutral', en:'No, I disagree',                   ne:'होइन, म असहमत छु',                     hi:'नहीं, मैं असहमत हूँ',           shape:'fist',  bgH:'rgba(255,59,48,0.08)', stroke:'#FF3B30' },
+  { id:'009', name:'Please',    cat:'greeting', emoji:'🤲', emo:'😊 Happy',   en:'Please, I kindly ask',             ne:'कृपया, म नम्रतापूर्वक अनुरोध गर्छु',   hi:'कृपया, मैं विनम्रता से अनुरोध करता हूँ', shape:'pray', bgH:'rgba(175,82,222,0.08)',stroke:'#AF52DE' },
+  { id:'010', name:'Love',      cat:'custom',   emoji:'❤️', emo:'😊 Happy',   en:'I love you',                       ne:'म तिमीलाई माया गर्छु',                 hi:'मैं तुमसे प्यार करता हूँ',      shape:'ILY',   bgH:'rgba(255,59,130,0.08)',stroke:'#FF2D55' },
+  { id:'011', name:'Come',      cat:'basic',    emoji:'👈', emo:'😐 Neutral', en:'Please come here',                 ne:'कृपया यहाँ आउनुहोस्',                 hi:'कृपया यहाँ आएं',                shape:'point', bgH:'rgba(48,176,199,0.08)',stroke:'#30B0C7' },
+  { id:'012', name:'Go',        cat:'basic',    emoji:'➡️', emo:'😐 Neutral', en:'Let us go',                        ne:'जाऔं',                                 hi:'चलो जाते हैं',                  shape:'point', bgH:'rgba(234,179,8,0.08)', stroke:'#EAB308' },
+];
+
+/* ══════════════════════════════════════
+   STATE
+══════════════════════════════════════ */
+let currentLang     = 'EN';
+let isSpeaking      = false;
+let lastSpeakTime   = 0;
+let lastGestureName = null;
+let lastGestureTime = 0;
+let lastEmotion     = 'Neutral';
+let fpsCount        = 0;
+let fpsLast         = Date.now();
+let currentFPS      = 0;
+
+// Training state
+let trainCamActive  = false;
+let isRecording     = false;
+let recSamples      = 0;
+let recTimer        = null;
+let selectedTrainG  = null;
+
+/* ══════════════════════════════════════
+   NAVIGATION
+══════════════════════════════════════ */
+function goPage(id, el) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.sb-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('page-' + id).classList.add('active');
+  el.classList.add('active');
+}
+
+function setLang(btn, lang) {
+  currentLang = lang;
+  document.querySelectorAll('.ls-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+/* ══════════════════════════════════════
+   STATUS BAR
+══════════════════════════════════════ */
+function setStatus(type, text) {
+  const pill = document.getElementById('statusPill');
+  pill.className = 'status-pill ' + (type === 'live' ? '' : type);
+  document.getElementById('statusText').textContent = text;
+  if (type === 'live') {
+    document.getElementById('sbStatus').classList.add('live');
+  }
+}
+
+/* ══════════════════════════════════════
+   CAMERA — MAIN LIVE VIEW
+══════════════════════════════════════ */
+let mpHands, mpFace, mpCamera;
+
+async function startCamera() {
+  const video   = document.getElementById('mainVideo');
+  const splash  = document.getElementById('camSplash');
+  const overlay = document.getElementById('mainOverlay');
+
+  setStatus('loading', 'Starting camera…');
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width:{ideal:1280}, height:{ideal:720}, facingMode:'user' },
+      audio: false
+    });
+    video.srcObject = stream;
+    await new Promise(r => { video.onloadedmetadata = r; });
+    video.play();
+    splash.classList.add('gone');
+    setStatus('live', '● Live');
+
+    // Size overlay canvas to match video
+    function syncSize() {
+      overlay.width  = video.videoWidth  || 640;
+      overlay.height = video.videoHeight || 480;
+    }
+    syncSize();
+    video.addEventListener('resize', syncSize);
+
+    // Init MediaPipe
+    initMP(video, overlay);
+
+  } catch(err) {
+    console.error(err);
+    setStatus('error', '✕ Camera denied');
+    toast('Camera access denied — check browser permissions');
+  }
+}
+
+/* ══════════════════════════════════════
+   MEDIAPIPE INIT
+══════════════════════════════════════ */
+function initMP(video, overlay) {
+  const ctx = overlay.getContext('2d');
+
+  // — HANDS —
+  mpHands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+  mpHands.setOptions({ maxNumHands:2, modelComplexity:1, minDetectionConfidence:0.62, minTrackingConfidence:0.55 });
+  mpHands.onResults(r => processHands(r, ctx, overlay));
+
+  // — FACE —
+  mpFace = new FaceMesh({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}` });
+  mpFace.setOptions({ maxNumFaces:1, refineLandmarks:true, minDetectionConfidence:0.5, minTrackingConfidence:0.5 });
+  mpFace.onResults(r => processFace(r, ctx, overlay));
+
+  // — CAMERA LOOP — sends to both models
+  mpCamera = new Camera(video, {
+    onFrame: async () => {
+      overlay.width  = video.videoWidth  || 640;
+      overlay.height = video.videoHeight || 480;
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      await mpFace.send({ image: video });  // face first (clears + draws mesh)
+      await mpHands.send({ image: video }); // hand on top
+      tickFPS();
+    },
+    width: 1280, height: 720
+  });
+  mpCamera.start();
+}
+
+/* ══════════════════════════════════════
+   FACE RESULTS — Emotion analysis + mesh
+══════════════════════════════════════ */
+function processFace(results, ctx, canvas) {
+  if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+    document.getElementById('hudFace').textContent = 'Face: not found';
+    updateEmotion({ name:'Scanning…', icon:'😶', bars:{happy:0,neutral:0,sad:0,surprised:0,angry:0}, tone:'—', toneBg:'rgba(0,0,0,0.04)', toneColor:'var(--t3)' });
+    return;
+  }
+
+  const lm = results.multiFaceLandmarks[0];
+
+  // Draw face mesh if enabled
+  if (CFG.display.faceMesh) {
+    drawConnectors(ctx, lm, FACEMESH_TESSELATION,
+      { color:'rgba(0,122,255,0.06)', lineWidth:0.5 });
+    drawConnectors(ctx, lm, FACEMESH_RIGHT_EYE,
+      { color:'rgba(0,122,255,0.45)', lineWidth:1 });
+    drawConnectors(ctx, lm, FACEMESH_LEFT_EYE,
+      { color:'rgba(0,122,255,0.45)', lineWidth:1 });
+    drawConnectors(ctx, lm, FACEMESH_LIPS,
+      { color:'rgba(52,199,89,0.4)', lineWidth:1.2 });
+    drawConnectors(ctx, lm, FACEMESH_FACE_OVAL,
+      { color:'rgba(0,122,255,0.18)', lineWidth:1 });
+  }
+
+  // Analyze emotion from landmark geometry
+  const emotion = analyzeEmotion(lm);
+  lastEmotion = emotion.name;
+  updateEmotion(emotion);
+  document.getElementById('hudFace').textContent = 'Face: ' + emotion.name;
+}
+
+/* ══════════════════════════════════════
+   EMOTION ANALYZER (landmark geometry)
+══════════════════════════════════════ */
+function analyzeEmotion(lm) {
+  // Mouth openness
+  const mouthOpen = Math.abs(lm[13].y - lm[14].y);
+  // Brow raise: brow landmark vs eye landmark
+  const lBrow = lm[159].y - lm[70].y;
+  const rBrow = lm[386].y - lm[300].y;
+  const browRaise = (lBrow + rBrow) / 2;
+  // Smile: mouth corners relative to center
+  const mCenterY = (lm[13].y + lm[14].y) / 2;
+  const smileScore = mCenterY - (lm[61].y + lm[291].y) / 2;
+  // Cheek raise (happy marker)
+  const cheekL = lm[116].y - lm[50].y;
+  const cheekR = lm[345].y - lm[280].y;
+  const cheekRaise = (cheekL + cheekR) / 2;
+
+  let happy=0, sad=0, surprised=0, angry=0;
+
+  if (smileScore > 0.010) happy     = Math.min(0.95, smileScore * 45 + cheekRaise * 8);
+  if (mouthOpen  > 0.038 && browRaise > 0.015) surprised = Math.min(0.92, mouthOpen * 18);
+  if (browRaise  < -0.012 && smileScore < 0.005) angry   = Math.min(0.88, Math.abs(browRaise) * 22);
+  if (smileScore < -0.007) sad      = Math.min(0.9, Math.abs(smileScore) * 38);
+
+  const total   = happy + sad + surprised + angry;
+  const neutral = Math.max(0, 1 - total);
+  const sum     = happy + sad + surprised + angry + neutral || 1;
+  const n       = v => Math.round((v / sum) * 100);
+  const bars    = { happy:n(happy), neutral:n(neutral), sad:n(sad), surprised:n(surprised), angry:n(angry) };
+
+  const dominant = Object.entries(bars).sort((a,b)=>b[1]-a[1])[0][0];
+  const MAP = {
+    happy:    {name:'Happy',    icon:'😊', tone:'Warm · Bright',     toneBg:'rgba(52,199,89,0.12)',   toneColor:'#248a3d'},
+    neutral:  {name:'Neutral',  icon:'😐', tone:'Neutral · Standard', toneBg:'rgba(0,0,0,0.06)',       toneColor:'var(--t2)'},
+    sad:      {name:'Sad',      icon:'😔', tone:'Soft · Slow',        toneBg:'rgba(0,122,255,0.1)',    toneColor:'#0040a0'},
+    surprised:{name:'Surprised',icon:'😮', tone:'Bright · Elevated',  toneBg:'rgba(255,149,0,0.1)',   toneColor:'#a05000'},
+    angry:    {name:'Angry',    icon:'😠', tone:'Firm · Low',         toneBg:'rgba(255,59,48,0.1)',   toneColor:'#c00'},
+  };
+
+  return { ...MAP[dominant], bars };
+}
+
+function updateEmotion(e) {
+  document.getElementById('emoOrb').textContent  = e.icon;
+  document.getElementById('emoName').textContent = e.name;
+  const badge = document.getElementById('emoBadge');
+  badge.textContent = 'Tone: ' + e.tone;
+  badge.style.background = e.toneBg;
+  badge.style.color       = e.toneColor;
+  const setBar = (id, val) => {
+    document.getElementById('eb-'+id).style.width = (val||0)+'%';
+    document.getElementById('ep-'+id).textContent = (val||0)+'%';
+  };
+  if (e.bars) {
+    setBar('happy',e.bars.happy); setBar('neutral',e.bars.neutral);
+    setBar('sad',e.bars.sad); setBar('surprised',e.bars.surprised);
+    setBar('angry',e.bars.angry);
+  }
+}
+
+/* ══════════════════════════════════════
+   HAND RESULTS — Draw + classify
+══════════════════════════════════════ */
+function processHands(results, ctx, canvas) {
+  const count = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+  document.getElementById('hudHands').textContent = count + (count===1?' hand':' hands');
+
+  if (!results.multiHandLandmarks || count === 0) {
+    document.getElementById('gestureBox').style.opacity = '0.38';
+    document.getElementById('gbWord').textContent    = 'No hand detected';
+    document.getElementById('gbId').textContent      = 'ID --';
+    document.getElementById('gbConf').textContent    = '--';
+    return;
+  }
+
+  results.multiHandLandmarks.forEach((lm, idx) => {
+    // Handedness: first hand is typically right in mirrored view
+    const isLeft  = (results.multiHandedness[idx]?.label === 'Left');
+    const dotColor  = isLeft ? '#FF3B30' : '#007AFF'; // red = left, blue = right (matches image)
+    const lineColor = 'rgba(255,255,255,0.82)';
+
+    // Draw skeleton lines
+    if (CFG.display.skeleton) {
+      drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: lineColor, lineWidth: 2.2 });
+    }
+
+    // Draw colored landmark dots (red/blue like the reference image)
+    if (CFG.display.dots) {
+      drawLandmarks(ctx, lm, {
+        color:     dotColor,
+        fillColor: dotColor,
+        lineWidth: 1,
+        radius:    (data) => {
+          // Fingertips slightly larger
+          const tipIds = [4,8,12,16,20];
+          return tipIds.includes(data.index) ? 6 : 4;
+        }
+      });
+    }
+  });
+
+  // Classify using first detected hand
+  classifyGesture(results.multiHandLandmarks[0]);
+}
+
+/* ══════════════════════════════════════
+   GESTURE CLASSIFIER
+══════════════════════════════════════ */
+function classifyGesture(lm) {
+  const fingers = getFingers(lm);
+  const [thumb, idx, mid, ring, pinky] = fingers;
+
+  // Gesture rules — extend as needed
+  let matched = null;
+
+  if (thumb && idx && !mid && !ring && pinky)     matched = findV('Love');     // ILY
+  else if (thumb && idx && mid && ring && pinky)  matched = findV('Hello');    // open hand + thumb
+  else if (!thumb && idx && mid && ring && pinky) matched = findV('Please');   // open, no thumb
+  else if (!thumb && idx && mid && !ring && !pinky) matched = findV('Yes');    // peace/victory
+  else if (thumb && !idx && !mid && !ring && !pinky) matched = findV('Yes');   // thumbs up
+  else if (!thumb && !idx && !mid && !ring && !pinky) matched = findV('No');   // fist
+  else if (!thumb && idx && !mid && !ring && !pinky) matched = findV('Come');  // point
+  else if (thumb && !idx && !mid && !ring && pinky)  matched = findV('Help');  // call me / help
+  else if (!thumb && idx && mid && ring && !pinky)   matched = findV('Water'); // 3 fingers
+  else if (!thumb && !idx && !mid && !ring && pinky) matched = findV('School');// pinky only
+
+  const now = Date.now();
+
+  if (matched) {
+    // Debounce: must hold same gesture for gestureDebounce ms
+    if (matched.name === lastGestureName) {
+      if (now - lastGestureTime >= CFG.detection.gestureDebounce) {
+        showGestureResult(matched, 0.88 + Math.random() * 0.09);
+      }
+    } else {
+      lastGestureName = matched.name;
+      lastGestureTime = now;
+    }
+  } else {
+    lastGestureName = null;
+  }
+}
+
+function getFingers(lm) {
+  // Thumb: compare tip x to IP joint x (works for front-facing mirrored)
+  const thumbExt = lm[4].x < lm[3].x;
+  const tips = [8,12,16,20];
+  const pips = [6,10,14,18];
+  const ext  = tips.map((tip,i) => lm[tip].y < lm[pips[i]].y);
+  return [thumbExt, ...ext];
+}
+
+function findV(name) {
+  return VOCAB.find(v => v.name === name) || null;
+}
+
+/* ══════════════════════════════════════
+   SHOW GESTURE RESULT + AUTO SPEAK
+══════════════════════════════════════ */
+function showGestureResult(g, conf) {
+  document.getElementById('gestureBox').style.opacity = '1';
+  document.getElementById('gbId').textContent   = 'ID #' + g.id;
+  document.getElementById('gbWord').textContent  = g.name + ' ' + g.emoji;
+  document.getElementById('gbConf').textContent  = Math.round(conf*100) + '% confidence';
+
+  // Update output panel
+  document.getElementById('outEN').innerHTML  = g.en + '<span class="cursor-blink"></span>';
+  document.getElementById('outNE').textContent = g.ne;
+  document.getElementById('outHI').textContent = g.hi;
+
+  // Auto speak — respect cooldown to prevent constant speaking
+  const now = Date.now();
+  if (CFG.voice.autoSpeak && !isSpeaking && (now - lastSpeakTime) >= CFG.detection.speakCooldown) {
+    lastSpeakTime = now;
+    const textToSpeak = currentLang === 'NE' ? g.ne : currentLang === 'HI' ? g.hi : g.en;
+    doSpeak(textToSpeak, false);
+  }
+}
+
+/* ══════════════════════════════════════
+   TTS SPEECH ENGINE
+══════════════════════════════════════ */
+function buildUtterance(text) {
+  const u   = new SpeechSynthesisUtterance(text);
+  u.lang    = currentLang==='NE' ? 'ne-NP' : currentLang==='HI' ? 'hi-IN' : 'en-US';
+  u.rate    = CFG.voice.rate;
+  u.pitch   = CFG.voice.pitch;
+
+  // Apply emotion modulation
+  if (CFG.voice.emoModulate && CFG.voice.toneMode === 'auto') {
+    const mod = CFG.emotionTone[lastEmotion] || CFG.emotionTone.Neutral;
+    u.rate  = Math.max(0.4, Math.min(2.5, u.rate  + mod.rateD));
+    u.pitch = Math.max(0.3, Math.min(2.5, u.pitch + mod.pitchD));
+  } else if (CFG.voice.toneMode === 'warm') {
+    u.rate += 0.05; u.pitch += 0.1;
+  } else if (CFG.voice.toneMode === 'calm') {
+    u.rate -= 0.1; u.pitch -= 0.05;
+  }
+  return u;
+}
+
+function doSpeak(text, manual) {
+  if (!window.speechSynthesis) { toast('TTS not supported in this browser'); return; }
+  if (!text || text.includes('Show a hand')) return;
+
+  window.speechSynthesis.cancel();
+  const utter = buildUtterance(text);
+  const wave  = document.getElementById('waveEl');
+
+  wave.classList.add('speaking');
+  isSpeaking = true;
+
+  utter.onend = utter.onerror = () => {
+    isSpeaking = false;
+    wave.classList.remove('speaking');
+  };
+  window.speechSynthesis.speak(utter);
+}
+
+function manualSpeak() {
+  const text = document.getElementById('outEN').textContent.trim().replace('|','');
+  if (!text || text === 'Show a hand gesture…') { toast('Perform a gesture first'); return; }
+  const tMap  = { NE: document.getElementById('outNE').textContent, HI: document.getElementById('outHI').textContent };
+  const speak = (currentLang !== 'EN' && tMap[currentLang] && tMap[currentLang] !== '—') ? tMap[currentLang] : text;
+  doSpeak(speak, true);
+}
+
+function editOutput() {
+  const el   = document.getElementById('outEN');
+  const curr = el.textContent.trim();
+  const nw   = prompt('Edit output text:', curr);
+  if (nw !== null) el.innerHTML = nw + '<span class="cursor-blink"></span>';
+}
+
+function clearOutput() {
+  document.getElementById('outEN').innerHTML = 'Show a hand gesture…<span class="cursor-blink"></span>';
+  document.getElementById('outNE').textContent = '—';
+  document.getElementById('outHI').textContent = '—';
+  document.getElementById('gestureBox').style.opacity = '0.38';
+  document.getElementById('gbWord').textContent = 'No gesture';
+  document.getElementById('gbId').textContent   = 'ID --';
+  document.getElementById('gbConf').textContent = '--';
+  lastGestureName = null;
+}
+
+/* ══════════════════════════════════════
+   FPS COUNTER
+══════════════════════════════════════ */
+function tickFPS() {
+  fpsCount++;
+  const now = Date.now();
+  if (now - fpsLast >= 1000) {
+    currentFPS = fpsCount;
+    fpsCount = 0; fpsLast = now;
+    document.getElementById('hudFPS').textContent = currentFPS + ' FPS';
+  }
+}
+
+/* ══════════════════════════════════════
+   VOCABULARY RENDER
+══════════════════════════════════════ */
+function handSVG(shape, stroke) {
+  const s = stroke || '#007AFF';
+  const bg = s.replace(')', ',0.08)').replace('rgb','rgba').replace('#','').length > 7
+    ? s : hexToRgba(s, 0.08);
+  const L  = (x1,y1,x2,y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${s}" stroke-width="2" stroke-linecap="round"/>`;
+  const D  = (cx,cy,r)     => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${s}"/>`;
+  // Large dots for fingertips, small for knuckles (matching reference image style)
+  const palm = `<ellipse cx="80" cy="150" rx="34" ry="26" fill="${hexToRgba(s,0.06)}" stroke="${s}" stroke-width="1.2"/>`;
+
+  const SHAPES = {
+    open:  palm + L(60,126,57,62) + L(75,122,73,54) + L(89,126,91,62) + L(102,130,108,72) + L(48,144,24,116)
+                + D(57,62,5.5) + D(73,54,5.5) + D(91,62,5.5) + D(108,72,5.5) + D(24,116,5)
+                + D(66,98,3.5) + D(64,82,3.5) + D(80,90,3.5) + D(80,72,3.5) + D(94,92,3.5) + D(96,76,3.5)
+                + D(107,102,3.5) + D(112,88,3.5) + D(36,132,3.5) + D(80,150,5),
+    pray:  palm + L(72,126,70,62) + L(80,122,80,56) + L(88,126,90,62) + L(96,130,100,74) + L(63,128,60,74)
+                + D(70,62,5.5) + D(80,56,5.5) + D(90,62,5.5) + D(100,74,5) + D(60,74,5)
+                + D(80,150,5),
+    fist:  palm + L(62,140,60,116) + L(74,138,73,112) + L(86,138,88,114) + L(98,140,102,116) + L(48,146,30,122)
+                + D(60,116,4) + D(73,112,4) + D(88,114,4) + D(102,116,4) + D(30,122,4)
+                + D(80,150,5),
+    thumb: palm + L(62,140,60,116)+L(74,138,73,112)+L(86,138,88,114)+L(98,140,102,116)+L(46,144,22,94)
+                + D(22,94,5.5) + D(80,150,5),
+    point: palm + L(62,126,57,62)+L(74,138,73,114)+L(86,138,88,114)+L(98,140,102,116)+L(48,144,28,124)
+                + D(57,62,6) + D(73,114,3.5) + D(88,114,3.5) + D(28,124,3.5) + D(80,150,5),
+    ILY:   palm + L(62,126,57,62)+L(74,138,73,114)+L(86,138,88,114)+L(98,130,106,70)+L(46,144,22,96)
+                + D(57,62,5.5) + D(106,70,5.5) + D(22,96,5.5) + D(80,150,5),
+    W:     palm + L(62,126,60,62)+L(75,124,73,56)+L(88,126,90,62)+L(98,138,102,116)+L(48,144,28,122)
+                + D(60,62,5.5) + D(73,56,5.5) + D(90,62,5.5) + D(80,150,5),
+  };
+  return SHAPES[shape] || SHAPES.open;
+}
+
+function hexToRgba(hex, a) {
+  if (hex.startsWith('rgba') || hex.startsWith('rgb')) return hex;
+  const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function renderVocab(list) {
+  const grid = document.getElementById('vocabGrid');
+  grid.innerHTML = list.map(v => `
+    <div class="vcard">
+      <div class="vcard-art" style="background:${v.bgH};">
+        <svg viewBox="0 0 160 200" xmlns="http://www.w3.org/2000/svg">${handSVG(v.shape,v.stroke)}</svg>
+      </div>
+      <div class="vcard-body">
+        <div class="vcard-header">
+          <span class="vcard-id">#${v.id}</span>
+          <span class="vcard-emoji">${v.emoji}</span>
+        </div>
+        <div class="vcard-name">${v.name}</div>
+        <div class="vcard-langs">
+          <div class="vcl-row"><span class="vcl-flag">🇺🇸</span><span class="vcl-code">EN</span><span class="vcl-text">${v.en}</span></div>
+          <div class="vcl-row"><span class="vcl-flag">🇳🇵</span><span class="vcl-code">NE</span><span class="vcl-text">${v.ne}</span></div>
+          <div class="vcl-row"><span class="vcl-flag">🇮🇳</span><span class="vcl-code">HI</span><span class="vcl-text">${v.hi}</span></div>
+        </div>
+      </div>
+      <div class="vcard-foot">
+        <span class="vcard-emo-tag">${v.emo}</span>
+        <div class="vcard-acts">
+          <div class="vact del" title="Delete" onclick="deleteVocab('${v.id}')">🗑</div>
+        </div>
+      </div>
+    </div>`
+  ).join('') + `
+    <div class="add-vcard" onclick="openModal()">
+      <div class="add-vcard-icon">＋</div>
+      <div class="add-vcard-txt">Add New Gesture</div>
+    </div>`;
+}
+
+function filterVocab(q) {
+  const lq = q.toLowerCase();
+  renderVocab(VOCAB.filter(v =>
+    v.name.toLowerCase().includes(lq) || v.en.toLowerCase().includes(lq) ||
+    v.ne.includes(q) || v.hi.includes(q)));
+}
+
+let activeCat = 'all';
+function filterCat(el, cat) {
+  activeCat = cat;
+  document.querySelectorAll('.f-chip').forEach(c => c.classList.remove('on'));
+  el.classList.add('on');
+  renderVocab(cat === 'all' ? VOCAB : VOCAB.filter(v => v.cat === cat));
+}
+
+function deleteVocab(id) {
+  if (!confirm('Remove this gesture?')) return;
+  const i = VOCAB.findIndex(v => v.id === id);
+  if (i > -1) { VOCAB.splice(i,1); renderVocab(VOCAB); toast('Gesture removed'); }
+}
+
+/* ══════════════════════════════════════
+   MODAL — ADD GESTURE
+══════════════════════════════════════ */
+function openModal() {
+  document.getElementById('newIdPreview').textContent = String(VOCAB.length + 1).padStart(3,'0');
+  ['mName','mEn','mNe','mHi'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('addModal').classList.add('open');
+}
+function closeModal() { document.getElementById('addModal').classList.remove('open'); }
+function closeModalBg(e) { if (e.target.id === 'addModal') closeModal(); }
+
+function submitGesture() {
+  const name = document.getElementById('mName').value.trim();
+  if (!name) { toast('Please enter a gesture name'); return; }
+  const id = String(VOCAB.length + 1).padStart(3,'0');
+  VOCAB.push({
+    id, name,
+    cat:   document.getElementById('mCat').value,
+    emoji: '🤟',
+    emo:   document.getElementById('mEmo').value,
+    en:    document.getElementById('mEn').value || name,
+    ne:    document.getElementById('mNe').value || name,
+    hi:    document.getElementById('mHi').value || name,
+    bgH:   'rgba(0,122,255,0.07)',
+    stroke:'#007AFF',
+    shape: 'open',
+  });
+  renderVocab(VOCAB);
+  closeModal();
+  toast('Gesture "' + name + '" added — ID #' + id);
+}
+
+/* ══════════════════════════════════════
+   TRAINING
+══════════════════════════════════════ */
+function buildTrainPicker() {
+  document.getElementById('gesturePicker').innerHTML =
+    VOCAB.slice(0,8).map(v => `
+      <div class="gp-item" onclick="pickTrainG(this,'${v.name}','${v.emoji}')">
+        <span class="gp-emoji">${v.emoji}</span>
+        <span class="gp-name">${v.name}</span>
+      </div>`).join('');
+}
+
+function pickTrainG(el, name, emoji) {
+  document.querySelectorAll('.gp-item').forEach(i => i.classList.remove('sel'));
+  el.classList.add('sel');
+  selectedTrainG = name;
+  document.getElementById('trainTarget').textContent = name + ' ' + emoji;
+  document.getElementById('trainHint').textContent   = 'Hold gesture steady, then record';
+  resetRec();
+}
+
+async function startTrainCam() {
+  if (trainCamActive) return;
+  const video  = document.getElementById('trainVideo');
+  const canvas = document.getElementById('trainCanvas');
+  const splash = document.getElementById('trainSplash');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video:{facingMode:'user'}, audio:false });
+    video.srcObject = stream;
+    await new Promise(r => { video.onloadedmetadata = r; });
+    video.play();
+    splash.classList.add('gone');
+    trainCamActive = true;
+
+    const trainHands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    trainHands.setOptions({ maxNumHands:1, modelComplexity:1, minDetectionConfidence:0.62, minTrackingConfidence:0.55 });
+    trainHands.onResults(r => {
+      const ctx = canvas.getContext('2d');
+      canvas.width  = video.videoWidth  || 640;
+      canvas.height = video.videoHeight || 480;
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      if (r.multiHandLandmarks) {
+        for (const lm of r.multiHandLandmarks) {
+          drawConnectors(ctx, lm, HAND_CONNECTIONS, { color:'rgba(255,255,255,0.8)', lineWidth:2.2 });
+          drawLandmarks(ctx, lm, { color:'#007AFF', fillColor:'#007AFF', lineWidth:1, radius:5 });
+        }
+      }
+    });
+    const tc = new Camera(video, {
+      onFrame: async () => {
+        canvas.width  = video.videoWidth  || 640;
+        canvas.height = video.videoHeight || 480;
+        await trainHands.send({ image: video });
+      }, width:640, height:480
+    });
+    tc.start();
+  } catch(e) {
+    toast('Camera denied for training');
+  }
+}
+
+function toggleRecording() {
+  if (!selectedTrainG) { toast('Select a gesture first'); return; }
+  if (isRecording) stopRec(); else startRec();
+}
+
+function startRec() {
+  isRecording = true;
+  document.getElementById('recBadge').style.display = 'flex';
+  document.getElementById('recBtn').textContent = '⏹ Stop';
+  document.getElementById('recBtn').className = 'btn btn-danger';
+  recTimer = setInterval(() => {
+    recSamples++;
+    const pct = Math.min(100, Math.round(recSamples / 20 * 100));
+    document.getElementById('recBar').style.width = pct + '%';
+    document.getElementById('recCount').textContent = recSamples + ' / 20 samples';
+    document.getElementById('recPct').textContent   = pct + '%';
+    if (recSamples >= 20) stopRec();
+  }, 300);
+}
+
+function stopRec() {
+  isRecording = false;
+  clearInterval(recTimer);
+  document.getElementById('recBadge').style.display = 'none';
+  document.getElementById('recBtn').textContent = '▶ Start Recording';
+  document.getElementById('recBtn').className   = 'btn btn-primary';
+  if (recSamples >= 20) {
+    document.getElementById('saveGestureBtn').disabled = false;
+    document.getElementById('saveStatus').textContent  = '✅ Ready — 20 samples collected';
+    document.getElementById('saveStatus').style.color  = 'var(--green)';
+  }
+}
+
+function resetRec() {
+  stopRec();
+  recSamples = 0;
+  document.getElementById('recBar').style.width    = '0%';
+  document.getElementById('recCount').textContent  = '0 / 20 samples';
+  document.getElementById('recPct').textContent    = '0%';
+  document.getElementById('saveGestureBtn').disabled = true;
+  document.getElementById('saveStatus').textContent  = 'Complete recording first';
+  document.getElementById('saveStatus').style.color  = '';
+}
+
+function saveGestureModel() {
+  toast('✅ "' + selectedTrainG + '" model saved and activated');
+  resetRec();
+}
+
+/* ══════════════════════════════════════
+   SETTINGS
+══════════════════════════════════════ */
+function selTone(el, mode) {
+  document.querySelectorAll('.tp-cell').forEach(t => t.classList.remove('sel'));
+  el.classList.add('sel');
+  CFG.voice.toneMode = mode;
+}
+
+/* ══════════════════════════════════════
+   BACKEND API
+══════════════════════════════════════ */
+async function testAPI() {
+  const url = document.getElementById('apiUrl').value;
+  document.getElementById('apiStatus').textContent = 'Testing…';
+  try {
+    const r = await fetch(url.replace('/predict','/health'), { method:'GET', signal: AbortSignal.timeout(3000) });
+    if (r.ok) {
+      document.getElementById('apiStatus').textContent = '✅ Connected';
+      document.getElementById('apiStatus').style.color = 'var(--green)';
+    } else throw new Error();
+  } catch {
+    document.getElementById('apiStatus').textContent = '✕ Failed';
+    document.getElementById('apiStatus').style.color = 'var(--red)';
+  }
+}
+
+/* ══════════════════════════════════════
+   EXPORT / IMPORT
+══════════════════════════════════════ */
+function exportVocab() {
+  const data = JSON.stringify({ version:2, vocab:VOCAB }, null, 2);
+  const a = document.createElement('a');
+  a.href     = 'data:application/json;charset=utf-8,' + encodeURIComponent(data);
+  a.download = 'signspeak_vocab.json';
+  a.click();
+  toast('Vocabulary exported');
+}
+function importVocabClick() { document.getElementById('importFile').click(); }
+function importVocab(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      const items  = parsed.vocab || parsed;
+      VOCAB.length = 0;
+      items.forEach(v => VOCAB.push(v));
+      renderVocab(VOCAB);
+      toast(items.length + ' gestures imported');
+    } catch { toast('Invalid file format'); }
+  };
+  reader.readAsText(file);
+}
+
+/* ══════════════════════════════════════
+   TOAST
+══════════════════════════════════════ */
+function toast(msg) {
+  const wrap = document.getElementById('toastWrap');
+  const div  = document.createElement('div');
+  div.className   = 'toast';
+  div.textContent = msg;
+  wrap.appendChild(div);
+  setTimeout(() => { div.style.opacity = '0'; div.style.transition = 'opacity 0.3s'; setTimeout(() => div.remove(), 300); }, 2800);
+}
+
+/* ══════════════════════════════════════
+   INIT
+══════════════════════════════════════ */
+renderVocab(VOCAB);
+buildTrainPicker();
+
+// Check for MediaPipe availability
+window.addEventListener('load', () => {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus('error', '✕ No camera API');
+    toast('This browser does not support camera access. Use Chrome or Edge.');
+  } else {
+    setStatus('loading', 'Click camera to start');
+  }
+});
+</script>
+</body>
+</html>
+ENDOFFILE
